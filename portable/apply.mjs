@@ -56,11 +56,12 @@ const edits = [
   },
   {
     file: 'src/main/startup-env.ts',
-    import: "import { withPortableLoginItem } from './portable'\n",
+    import: "import { applyPortableStartup } from './portable'\n",
     variants: [
       {
         find: 'setLoginItemSettings: (settings) => app.setLoginItemSettings(settings),',
-        replace: 'setLoginItemSettings: (settings) => app.setLoginItemSettings(withPortableLoginItem(settings)),',
+        replace:
+          'setLoginItemSettings: (settings) => {\n      if (!applyPortableStartup(settings)) app.setLoginItemSettings(settings)\n    },',
       },
     ],
   },

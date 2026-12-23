@@ -10,16 +10,17 @@
 //
 // What it does:
 //   - user data goes to VicuData next to the executable (not %APPDATA%\vicu);
-//   - "Launch on startup" writes the portable executable to the Run key under its own name, so it
-//     does not collide with an installed Vicu's entry and never points into %TEMP%;
+//   - "Launch on startup" is a shortcut to the portable executable in the user's Startup folder,
+//     not a registry Run entry: it does not collide with an installed Vicu's entry, never points
+//     into %TEMP%, and is rewritten at every start, so moving the program only needs one start;
 //   - the AppUserModelID is its own, so desktop notifications are not tied to an installed Vicu.
 //     Nothing is written to the registry or the Start menu for notifications: Windows shows the
-//     toast under the id's text;
+//     toast under the id's text. Nothing in portable mode writes to the registry;
 //   - the vicu:// scheme is not registered (the path would be the temporary copy);
 //   - the update banner links to this fork's releases.
 
-import { app } from 'electron'
-import { accessSync, constants, existsSync, mkdirSync } from 'fs'
+import { app, shell } from 'electron'
+import { accessSync, constants, existsSync, mkdirSync, rmSync } from 'fs'
 import { dirname, join } from 'path'
 import type { LoginItemSettingsPayload } from './login-item-settings'
 
@@ -28,7 +29,7 @@ const FORK_REPO = '__PORTABLE_REPO__'
 
 // The text Windows shows as the source of a toast when the id has no shortcut or registry entry.
 const PORTABLE_APP_ID = 'Vicu.Portable'
-const PORTABLE_RUN_NAME = 'VicuPortable'
+const STARTUP_SHORTCUT_NAME = 'Vicu Portable.lnk'
 
 interface PortableInfo {
   /** The file to start again: the launcher, or Vicu.exe of the zip build. */
@@ -73,12 +74,43 @@ function setUpDataDir(portable: PortableInfo): void {
 
 if (info) setUpDataDir(info)
 
-/** The login item of a portable run: its own Run-key name, and the launcher as the program. */
-export function withPortableLoginItem(
-  settings: LoginItemSettingsPayload,
-): LoginItemSettingsPayload & { path?: string } {
-  if (!info) return settings
-  return { ...settings, name: settings.name ?? PORTABLE_RUN_NAME, path: info.exe }
+function quoteArg(arg: string): string {
+  return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg
+}
+
+/**
+ * "Launch on startup" of a portable run: a shortcut in the Startup folder. Returns true when it
+ * handled the setting (every portable run), so the caller does not touch the registry login item.
+ * A call that names a login item (the clean-up of an older Windows build's entry) is ignored.
+ */
+export function applyPortableStartup(settings: LoginItemSettingsPayload): boolean {
+  if (!info) return false
+  if (settings.name !== undefined) return true
+  const shortcut = join(
+    app.getPath('appData'),
+    'Microsoft',
+    'Windows',
+    'Start Menu',
+    'Programs',
+    'Startup',
+    STARTUP_SHORTCUT_NAME,
+  )
+  try {
+    if (!settings.openAtLogin) {
+      rmSync(shortcut, { force: true })
+      return true
+    }
+    const written = shell.writeShortcutLink(shortcut, 'create', {
+      target: info.exe,
+      args: (settings.args ?? []).map(quoteArg).join(' '),
+      cwd: info.dir,
+      description: 'Vicu (portable)',
+    })
+    if (!written) console.warn('Could not write the startup shortcut:', shortcut)
+  } catch (err) {
+    console.warn('Could not update the startup shortcut:', err)
+  }
+  return true
 }
 
 /** The release the update banner opens: this fork's latest portable release. */

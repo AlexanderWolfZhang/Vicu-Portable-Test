@@ -50,6 +50,7 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       build: ${{ steps.resolve.outputs.build }}
       upstream_pre: ${{ steps.resolve.outputs.upstream_pre }}
+      force: ${{ steps.resolve.outputs.force }}
     steps:
       # GitHub stops scheduled workflows of a repository without activity for 60 days.
       - name: Keep the schedule enabled
@@ -70,6 +71,8 @@ jobs:
           # Scheduled and push runs have no input: they follow pre-releases too, because upstream
           # publishes every 3.x version as a pre-release (its "latest" release is 3.0.0).
           INCLUDE_PRE="${INCLUDE_PRE:-true}"
+          # A push changed the portable files themselves: rebuild the release of the same version.
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then FORCE=true; fi
           if [ -z "$tag" ]; then
             if [ "$INCLUDE_PRE" = "true" ]; then
               # Version tags only: upstream also keeps a rolling "pro-alpha" pre-release.
@@ -90,6 +93,7 @@ jobs:
           echo "Upstream $tag (pre-release: $upstream_pre), build=$build"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "upstream_pre=$upstream_pre" >> "$GITHUB_OUTPUT"
+          echo "force=${FORCE:-false}" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
   build:
@@ -208,7 +212,7 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          FORCE: ${{ inputs.force }}
+          FORCE: ${{ needs.check.outputs.force }}
         run: |
           set -euo pipefail
           ptag="portable-$TAG"
