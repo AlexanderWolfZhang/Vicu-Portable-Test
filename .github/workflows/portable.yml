@@ -1,0 +1,228 @@
+# Windows portable build that follows upstream (rendyhd/Vicu).
+#
+# Every 6 hours it looks for the newest upstream release. When this fork has no matching
+# "portable-<tag>" release yet, it checks out the upstream sources at that tag, applies the small
+# portable changes from portable/, builds the single-file exe and a zip, and publishes both.
+# This fork's main never has to merge upstream, so there are no merge conflicts. The only thing
+# that can need attention is portable/apply.mjs failing because upstream changed a patched line.
+
+name: Portable build
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'portable/**'
+      - '!portable/**/*.md'
+      - '.github/workflows/portable.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Upstream tag to build, such as v3.0.6 (empty: the newest upstream release)'
+        required: false
+        default: ''
+      include_prerelease:
+        description: 'Also follow upstream pre-releases'
+        type: boolean
+        default: false
+      force:
+        description: 'Rebuild even when the portable release exists (the release is replaced)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: portable-build
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: rendyhd/Vicu
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      build: ${{ steps.resolve.outputs.build }}
+    steps:
+      # GitHub stops scheduled workflows of a repository without activity for 60 days.
+      - name: Keep the schedule enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/portable.yml/enable" || true
+
+      - name: Find the upstream release to build
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INCLUDE_PRE: ${{ inputs.include_prerelease }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ]; then
+            if [ "$INCLUDE_PRE" = "true" ]; then
+              tag=$(gh api "repos/$UPSTREAM/releases?per_page=20" --jq '[.[] | select(.draft == false)][0].tag_name')
+            else
+              tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+            fi
+          fi
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Unexpected upstream tag '$tag'"
+            exit 1
+          fi
+          build=true
+          if gh release view "portable-$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
+            build=false
+          fi
+          echo "Upstream $tag, build=$build"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out this fork (the portable files)
+        uses: actions/checkout@v4
+        with:
+          path: fork
+
+      - name: Check out upstream at the release tag
+        uses: actions/checkout@v4
+        with:
+          repository: rendyhd/Vicu
+          ref: ${{ needs.check.outputs.tag }}
+          path: vicu
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vicu/package-lock.json
+
+      - name: Cache Electron
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/electron/Cache
+          key: electron-x64-${{ hashFiles('vicu/package-lock.json') }}
+          restore-keys: |
+            electron-x64-
+
+      - name: Install dependencies
+        working-directory: vicu
+        run: npm ci
+
+      # Upstream's own tests run on the unmodified sources: some of them read the source text of the
+      # files the portable changes touch.
+      - name: Test (unmodified upstream sources)
+        working-directory: vicu
+        run: npm test
+
+      - name: Apply the portable changes
+        working-directory: vicu
+        run: node ../fork/portable/apply.mjs .
+
+      - name: Typecheck
+        working-directory: vicu
+        run: npm run typecheck
+
+      - name: Build app
+        working-directory: vicu
+        run: npm run build
+
+      - name: Build the speech library
+        working-directory: vicu
+        run: npm run speech:lib
+
+      - name: Package (portable x64)
+        working-directory: vicu
+        timeout-minutes: 30
+        run: npx electron-builder --config electron-builder.portable.yml --win portable:x64 --publish never
+
+      - name: Mark the unpacked app as portable
+        working-directory: vicu
+        run: |
+          set -euo pipefail
+          ls -l dist
+          test -d dist/win-unpacked
+          touch dist/win-unpacked/portable.flag
+          mv dist/win-unpacked dist/Vicu-portable
+
+      # Starts the app the way a user would and checks that its data lands next to it. Only the
+      # process started here is stopped, by its id.
+      - name: Smoke test (user data next to the executable)
+        working-directory: vicu
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'dist/Vicu-portable/Vicu.exe'
+          $data = Join-Path $PWD 'dist/Vicu-portable/VicuData'
+          $p = Start-Process -FilePath $exe -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Seconds 3
+            if ($p.HasExited) { break }
+            if ((Test-Path $data) -and ((Get-ChildItem $data -Recurse -File | Measure-Object).Count -gt 2)) { $ok = $true; break }
+          }
+          $alive = -not $p.HasExited
+          if ($alive) { taskkill /PID $p.Id /T /F | Out-Null }
+          if (Test-Path $data) { Get-ChildItem $data | Select-Object -First 20 | ForEach-Object { Write-Host $_.Name } }
+          if (-not $ok) { Write-Error "Portable smoke test failed: running=$alive, data folder filled=$ok"; exit 1 }
+          Start-Sleep -Seconds 3
+          Remove-Item -Recurse -Force $data
+
+      - name: Collect the release files
+        working-directory: vicu
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          mkdir -p ../out
+          out="$(cd ../out && pwd)"
+          cp dist/Vicu-*-portable-x64.exe "$out/"
+          (cd dist && 7z a -tzip -mx=5 "$out/Vicu-${ver}-portable-x64.zip" Vicu-portable)
+          (cd "$out" && sha256sum -- * > SHA256SUMS.txt)
+          ls -l "$out"
+          cat "$out/SHA256SUMS.txt"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          ptag="portable-$TAG"
+          if [ "$FORCE" = "true" ]; then
+            gh release delete "$ptag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          fi
+          pre=()
+          if [[ "$TAG" == *-* ]]; then pre=(--prerelease); fi
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Windows portable build of upstream [rendyhd/Vicu $TAG](https://github.com/$UPSTREAM/releases/tag/$TAG). Release notes are on the upstream page.
+
+          - \`Vicu-*-portable-x64.exe\`: a single file. It unpacks itself on every start, so it opens a little slower.
+          - \`Vicu-*-portable-x64.zip\`: unzip it anywhere and run \`Vicu.exe\`. Starts faster.
+          - Your data is kept in the \`VicuData\` folder next to the program. To update, replace the program and keep \`VicuData\`.
+          - Not code signed, so Windows SmartScreen may ask for confirmation.
+          - Sign-in tokens are encrypted for the Windows user and computer, so a copied \`VicuData\` asks for sign-in again elsewhere.
+          EOF
+          gh release create "$ptag" --repo "$GITHUB_REPOSITORY" --draft "${pre[@]}" \
+            --title "Vicu $TAG portable" --notes-file "$RUNNER_TEMP/notes.md" \
+            out/*
+          if [ "${#pre[@]}" -gt 0 ]; then
+            gh release edit "$ptag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+          else
+            gh release edit "$ptag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi

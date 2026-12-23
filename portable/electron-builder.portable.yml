@@ -1,0 +1,13 @@
+# Portable build config. Copied next to electron-builder.yml of the upstream sources by
+# portable/apply.mjs; everything not listed here comes from the upstream file.
+extends: ./electron-builder.yml
+
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+
+portable:
+  artifactName: "Vicu-${version}-portable-x64.${ext}"
+  requestExecutionLevel: user
