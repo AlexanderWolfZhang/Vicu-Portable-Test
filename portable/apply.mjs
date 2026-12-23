@@ -29,40 +29,57 @@ const portableSource = readFileSync(join(here, 'src', 'portable.ts'), 'utf8').re
 writeFileSync(join(target, 'src', 'main', 'portable.ts'), portableSource)
 copyFileSync(join(here, 'electron-builder.portable.yml'), join(target, 'electron-builder.portable.yml'))
 
-// Edits. `prepend` puts a line at the top of the file; `replace` swaps an anchor found once.
+// Edits. Each one lists the forms of the code it may find (`variants`, newest first) and the import
+// it needs. The import is added only when a variant was applied, so a skipped optional edit leaves
+// no unused import behind. `optional` edits only warn when no variant is found: they decorate the
+// build (the update banner link) and an older or newer upstream may not have that code.
 const edits = [
   {
     file: 'src/main/index.ts',
-    // First import of the file: the module runs before the rest and sets the user data folder.
-    prepend: "import { isPortable, portableAppId } from './portable'\n",
+    import: "import { isPortable, portableAppId } from './portable'\n",
+    variants: [
+      {
+        find: 'app.setAppUserModelId(appUserModelId(',
+        replace: 'app.setAppUserModelId(portableAppId() ?? appUserModelId(',
+      },
+    ],
   },
   {
     file: 'src/main/index.ts',
-    find: 'app.setAppUserModelId(appUserModelId(',
-    replace: 'app.setAppUserModelId(portableAppId() ?? appUserModelId(',
-  },
-  {
-    file: 'src/main/index.ts',
-    find: 'app.isPackaged && !process.env.VICU_USER_DATA_DIR && !app.isDefaultProtocolClient(',
-    replace: 'app.isPackaged && !process.env.VICU_USER_DATA_DIR && !isPortable && !app.isDefaultProtocolClient(',
-  },
-  {
-    file: 'src/main/startup-env.ts',
-    prepend: "import { withPortableLoginItem } from './portable'\n",
+    import: "import { isPortable, portableAppId } from './portable'\n",
+    variants: [
+      {
+        find: 'app.isPackaged && !process.env.VICU_USER_DATA_DIR && !app.isDefaultProtocolClient(',
+        replace: 'app.isPackaged && !process.env.VICU_USER_DATA_DIR && !isPortable && !app.isDefaultProtocolClient(',
+      },
+    ],
   },
   {
     file: 'src/main/startup-env.ts',
-    find: 'setLoginItemSettings: (settings) => app.setLoginItemSettings(settings),',
-    replace: 'setLoginItemSettings: (settings) => app.setLoginItemSettings(withPortableLoginItem(settings)),',
+    import: "import { withPortableLoginItem } from './portable'\n",
+    variants: [
+      {
+        find: 'setLoginItemSettings: (settings) => app.setLoginItemSettings(settings),',
+        replace: 'setLoginItemSettings: (settings) => app.setLoginItemSettings(withPortableLoginItem(settings)),',
+      },
+    ],
   },
   {
     file: 'src/main/update-checker.ts',
-    prepend: "import { portableRelease } from './portable'\n",
-  },
-  {
-    file: 'src/main/update-checker.ts',
-    find: 'updateStatusFromRelease(currentVersion, JSON.parse(body), Date.now())',
-    replace: 'updateStatusFromRelease(currentVersion, portableRelease(JSON.parse(body)), Date.now())',
+    optional: true,
+    import: "import { portableRelease } from './portable'\n",
+    variants: [
+      {
+        // Vicu 3.0.1 and later.
+        find: 'updateStatusFromRelease(currentVersion, JSON.parse(body), Date.now())',
+        replace: 'updateStatusFromRelease(currentVersion, portableRelease(JSON.parse(body)), Date.now())',
+      },
+      {
+        // Vicu 3.0.0 and earlier.
+        find: 'const data = JSON.parse(body)',
+        replace: 'const data = portableRelease(JSON.parse(body))',
+      },
+    ],
   },
 ]
 
@@ -70,19 +87,37 @@ let failed = false
 for (const edit of edits) {
   const path = join(target, edit.file)
   let text = readFileSync(path, 'utf8')
-  if (edit.prepend !== undefined) {
-    if (!text.includes(edit.prepend)) text = edit.prepend + text
-  } else if (text.includes(edit.replace)) {
-    // Already applied.
-  } else {
-    const count = text.split(edit.find).length - 1
-    if (count !== 1) {
-      console.error(`::error file=${edit.file}::anchor found ${count} times (expected 1): ${edit.find}`)
-      failed = true
-      continue
+  let applied = false
+  for (const variant of edit.variants) {
+    if (text.includes(variant.replace)) {
+      applied = true // already applied
+      break
     }
-    text = text.replace(edit.find, () => edit.replace)
+    const count = text.split(variant.find).length - 1
+    if (count === 1) {
+      text = text.replace(variant.find, () => variant.replace)
+      applied = true
+      break
+    }
+    if (count > 1) {
+      console.error(`::error file=${edit.file}::anchor found ${count} times (expected 1): ${variant.find}`)
+      failed = true
+      applied = null
+      break
+    }
   }
+  if (applied === null) continue
+  if (!applied) {
+    const tried = edit.variants.map((v) => v.find).join(' | ')
+    if (edit.optional) {
+      console.warn(`::warning file=${edit.file}::skipped, none of these found: ${tried}`)
+    } else {
+      console.error(`::error file=${edit.file}::none of these found: ${tried}`)
+      failed = true
+    }
+    continue
+  }
+  if (!text.includes(edit.import)) text = edit.import + text
   writeFileSync(path, text)
 }
 

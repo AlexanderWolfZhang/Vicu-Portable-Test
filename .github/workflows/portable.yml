@@ -24,9 +24,9 @@ on:
         required: false
         default: ''
       include_prerelease:
-        description: 'Also follow upstream pre-releases'
+        description: 'Also follow upstream pre-releases (upstream publishes its 3.x versions as pre-releases)'
         type: boolean
-        default: false
+        default: true
       force:
         description: 'Rebuild even when the portable release exists (the release is replaced)'
         type: boolean
@@ -49,6 +49,7 @@ jobs:
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       build: ${{ steps.resolve.outputs.build }}
+      upstream_pre: ${{ steps.resolve.outputs.upstream_pre }}
     steps:
       # GitHub stops scheduled workflows of a repository without activity for 60 days.
       - name: Keep the schedule enabled
@@ -66,9 +67,13 @@ jobs:
         run: |
           set -euo pipefail
           tag="$INPUT_TAG"
+          # Scheduled and push runs have no input: they follow pre-releases too, because upstream
+          # publishes every 3.x version as a pre-release (its "latest" release is 3.0.0).
+          INCLUDE_PRE="${INCLUDE_PRE:-true}"
           if [ -z "$tag" ]; then
             if [ "$INCLUDE_PRE" = "true" ]; then
-              tag=$(gh api "repos/$UPSTREAM/releases?per_page=20" --jq '[.[] | select(.draft == false)][0].tag_name')
+              # Version tags only: upstream also keeps a rolling "pro-alpha" pre-release.
+              tag=$(gh api "repos/$UPSTREAM/releases?per_page=30" --jq '[.[] | select(.draft == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+")))][0].tag_name')
             else
               tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
             fi
@@ -81,8 +86,10 @@ jobs:
           if gh release view "portable-$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
             build=false
           fi
-          echo "Upstream $tag, build=$build"
+          upstream_pre=$(gh api "repos/$UPSTREAM/releases/tags/$tag" --jq .prerelease 2>/dev/null || echo false)
+          echo "Upstream $tag (pre-release: $upstream_pre), build=$build"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "upstream_pre=$upstream_pre" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
   build:
@@ -92,6 +99,7 @@ jobs:
     timeout-minutes: 75
     env:
       TAG: ${{ needs.check.outputs.tag }}
+      UPSTREAM_PRE: ${{ needs.check.outputs.upstream_pre }}
     defaults:
       run:
         shell: bash
