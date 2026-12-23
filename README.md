@@ -8,6 +8,8 @@
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20web-lightgrey)
 [![Ko-fi](https://img.shields.io/badge/support-Ko--fi-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/rendyhd)
 
+> **This is a fork that adds a Windows portable build.** It follows the releases of upstream [rendyhd/Vicu](https://github.com/rendyhd/Vicu) and publishes `portable-<version>` releases with a single-file exe and a zip. See [Portable build](#portable-build-of-this-fork).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/assets/img/screens/desktop-today-dark.webp">
   <img alt="Today in Vicu on the desktop, with overdue tasks first and then today's, grouped by project" src="site/assets/img/screens/desktop-today.webp">
@@ -18,6 +20,7 @@
 | Platform | Get it |
 |----------|--------|
 | **Windows** 10 or 11 (x64) | [Installer](https://github.com/rendyhd/Vicu/releases/latest) |
+| **Windows portable** (x64, this fork) | [Portable exe or zip](https://github.com/AlexanderWolfZhang/Vicu-Portable-Test/releases/latest) |
 | **macOS** 13 or later (Apple Silicon) | [Disk image](https://github.com/rendyhd/Vicu/releases/latest), signed and notarized |
 | **Linux** (x64, arm64) | [AppImage](https://github.com/rendyhd/Vicu/releases/latest) |
 | **iPhone and iPad** (iOS 17 or later) | [App Store](https://apps.apple.com/us/app/vicu-tasks/id6824149978) |
@@ -87,3 +90,14 @@ Set `VICU_USER_DATA_DIR=<folder>` to run Vicu with a separate profile. The archi
 Only want Quick Entry and Quick View? Try [vikunja-quick-entry](https://github.com/rendyhd/vikunja-quick-entry), a small tray app.
 
 [MIT licensed](LICENSE). Vicu is an independent app, not made by the Vikunja team.
+
+## Portable build of this fork
+
+[`portable/README.md`](portable/README.md) has the details. In short:
+
+- **Where**: [Releases](https://github.com/AlexanderWolfZhang/Vicu-Portable-Test/releases), tag `portable-<version>`: `Vicu-<version>-portable-x64.exe` (one file, unpacks itself on every start), `Vicu-<version>-portable-x64.zip` (unzip and run `Vicu.exe`, starts faster) and `SHA256SUMS.txt`. Not code-signed.
+- **Follows upstream**: `.github/workflows/portable.yml` checks upstream every 6 hours, builds the newest release (pre-releases included, because upstream publishes its 3.x versions as pre-releases) from the upstream sources at that tag plus a few small edits (`portable/apply.mjs`), tests it and publishes it. This fork's `main` is never merged with upstream.
+- **What is different in portable mode**: data in `VicuData` next to the program; launch on startup through a shortcut in the Startup folder; notifications under their own id (`Vicu.Portable`); nothing written to the registry; no `vicu://` registration; the update banner opens this fork's releases.
+- **Not covered**: the browser extension link.
+- **Update**: replace the program, keep `VicuData`.
+- **The upstream workflows** (installer builds, GHCR, GitHub Pages) were removed from this fork.
