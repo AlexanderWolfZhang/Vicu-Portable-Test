@@ -35,3 +35,21 @@ If `apply.mjs` reports an anchor that is not found, upstream changed one of the 
 ## Inherited upstream workflows
 
 The upstream workflows (`build-*`, `release`, `pro-build`, `site`, `web-image`) were removed from this fork: they build installers on every push, publish to GHCR and GitHub Pages, and react to `v*` tags. They are in git history if needed.
+
+## Writing tasks to classic Outlook
+
+Settings, Pro, "Write tasks to classic Outlook" (off by default). Tasks with a due date from the chosen projects are written to a separate calendar named `Vicu` in the default mailbox of classic Outlook, while Outlook is open.
+
+- One way only. Changes made in Outlook are not sent back; the next change of the task writes the item again.
+- Each item has the task's link, its project path (`top\to\bottom`) and its notes. Outlook has one reminder per item: the first one still to come, never after the due time.
+- Nothing is written unless a task changed. A change made in the app is written after about 10 seconds; one made elsewhere is found within 15 minutes.
+- A repeating task never becomes a repeating Outlook item. When it is completed, its item is marked with a check mark and the next date becomes a new item.
+- Items carry a hidden key. Vicu changes or removes only items with the matching key inside its own calendar, and its Outlook calendar reader skips them. Do not change the calendar's description: it holds the mark Vicu recognises the calendar by.
+- A completed task's item stays, with a check mark. A task that is deleted, loses its due date or leaves the chosen projects has its item moved to Deleted Items.
+- The list of written items is `VicuData\outlook-mirror.json`.
+
+Files: `src/outlook-mirror/` (rules in `plan.ts`), `resources/outlook-mirror.ps1`, `tests/`. The edits of `outlook-calendar.ps1` in `apply.mjs` keep written items from coming back as events; they are required, so the build stops when upstream changes that code.
+
+## Test builds
+
+Push a branch named `test/<name>`: it publishes the pre-release `portable-<tag>-test-<name>` and leaves the release of `main` alone. Put a test build in a folder of its own, so it has its own `VicuData`.

@@ -5,6 +5,10 @@
 # portable changes from portable/, builds the single-file exe and a zip, and publishes both.
 # This fork's main never has to merge upstream, so there are no merge conflicts. The only thing
 # that can need attention is portable/apply.mjs failing because upstream changed a patched line.
+#
+# A push to a branch named test/** builds a test version of the same upstream tag instead: a
+# pre-release "portable-<tag>-test-<branch>" of its own. It never touches the release of main, and
+# the update banner (which follows the latest full release) never offers it.
 
 name: Portable build
 
@@ -12,7 +16,7 @@ on:
   schedule:
     - cron: '23 */6 * * *'
   push:
-    branches: [main]
+    branches: [main, 'test/**']
     paths:
       - 'portable/**'
       - '!portable/**/*.md'
@@ -51,6 +55,8 @@ jobs:
       build: ${{ steps.resolve.outputs.build }}
       upstream_pre: ${{ steps.resolve.outputs.upstream_pre }}
       force: ${{ steps.resolve.outputs.force }}
+      ptag: ${{ steps.resolve.outputs.ptag }}
+      test: ${{ steps.resolve.outputs.test }}
     steps:
       # GitHub stops scheduled workflows of a repository without activity for 60 days.
       - name: Keep the schedule enabled
@@ -85,13 +91,23 @@ jobs:
             echo "::error::Unexpected upstream tag '$tag'"
             exit 1
           fi
+          # A branch build has its own release; only main writes "portable-<tag>".
+          ptag="portable-$tag"
+          test=false
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            name="${GITHUB_REF_NAME#test/}"
+            ptag="portable-$tag-test-${name//[^0-9A-Za-z.-]/-}"
+            test=true
+          fi
           build=true
-          if gh release view "portable-$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
+          if gh release view "$ptag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
             build=false
           fi
           upstream_pre=$(gh api "repos/$UPSTREAM/releases/tags/$tag" --jq .prerelease 2>/dev/null || echo false)
           echo "Upstream $tag (pre-release: $upstream_pre), build=$build"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ptag=$ptag" >> "$GITHUB_OUTPUT"
+          echo "test=$test" >> "$GITHUB_OUTPUT"
           echo "upstream_pre=$upstream_pre" >> "$GITHUB_OUTPUT"
           echo "force=${FORCE:-false}" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
@@ -148,6 +164,24 @@ jobs:
         working-directory: vicu
         run: node ../fork/portable/apply.mjs .
 
+      - name: Test the fork's own code
+        working-directory: vicu
+        run: npx vitest run src/main/__tests__/outlook-mirror.test.ts src/main/__tests__/calendar-outlook.test.ts
+
+      # Both Outlook scripts as Windows PowerShell 5.1 reads them. The runner has no Outlook, so each
+      # must say so in JSON instead of failing.
+      - name: Check the Outlook scripts
+        working-directory: vicu/resources/outlook
+        shell: powershell
+        run: |
+          foreach ($file in 'outlook-calendar.ps1', 'outlook-mirror.ps1') {
+            $errors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors)
+            if ($errors) { $errors | Out-String | Write-Host; exit 1 }
+          }
+          $answer = (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File outlook-mirror.ps1 -Command list -FolderName Vicu) | ConvertFrom-Json
+          if ($answer.error -notin 'missing', 'closed') { Write-Host "unexpected: $($answer | ConvertTo-Json)"; exit 1 }
+
       - name: Typecheck
         working-directory: vicu
         run: npm run typecheck
@@ -173,6 +207,7 @@ jobs:
           test -d dist/win-unpacked
           touch dist/win-unpacked/portable.flag
           mv dist/win-unpacked dist/Vicu-portable
+          test -f dist/Vicu-portable/resources/resources/outlook/outlook-mirror.ps1
 
       # Starts the app the way a user would and checks that its data lands next to it. Only the
       # process started here is stopped, by its id.
@@ -213,14 +248,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ needs.check.outputs.force }}
+          PTAG: ${{ needs.check.outputs.ptag }}
+          TEST: ${{ needs.check.outputs.test }}
         run: |
           set -euo pipefail
-          ptag="portable-$TAG"
+          ptag="$PTAG"
           if [ "$FORCE" = "true" ]; then
             gh release delete "$ptag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
           fi
           pre=()
-          if [[ "$TAG" == *-* ]]; then pre=(--prerelease); fi
+          if [[ "$TAG" == *-* || "$TEST" == "true" ]]; then pre=(--prerelease); fi
+          title="Vicu $TAG portable"
+          if [ "$TEST" = "true" ]; then title="$title, test build ($GITHUB_REF_NAME)"; fi
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           Windows portable build of upstream [rendyhd/Vicu $TAG](https://github.com/$UPSTREAM/releases/tag/$TAG). Release notes are on the upstream page.
 
@@ -231,7 +270,7 @@ jobs:
           - Sign-in tokens are encrypted for the Windows user and computer, so a copied \`VicuData\` asks for sign-in again elsewhere.
           EOF
           gh release create "$ptag" --repo "$GITHUB_REPOSITORY" --draft "${pre[@]}" \
-            --title "Vicu $TAG portable" --notes-file "$RUNNER_TEMP/notes.md" \
+            --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md" \
             out/*
           if [ "${#pre[@]}" -gt 0 ]; then
             gh release edit "$ptag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
